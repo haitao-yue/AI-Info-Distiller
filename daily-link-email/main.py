@@ -285,12 +285,16 @@ def summarize(article):
     import json
     import time
     system = ("你是资深行业分析师与科普作者，擅长把长文浓缩成『一眼看懂、又能深入学懂』的中文学习笔记。"
-              "回答必须严格是一个合法 JSON 对象，不要包裹 markdown 代码块，不要输出 JSON 之外的任何文字。格式："
-              "{\"core\":\"一句话讲清全文核心结论(≤25字)\","
-              "\"points\":[\"1. 有价值的完整要点：用一/两小句讲清机制、数据或结论，尽量含原文的具体数字与术语，不要只给关键词\",\"2. ...\",\"3. ...\",\"4. ...\"],"
-              "\"learn\":\"一句可执行的思考或观点(≤40字)\","
-              "\"detail\":\"一段150-250字通俗讲解：用大白话讲清本篇的来龙去脉和为什么重要，先讲关系和画面再给结论，保留文中关键数字与术语\"}")
-    user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。要点给我4-6条，每一条都要具体、有信息量，让人读完要点能大致掌握全文。")
+                  "回答必须严格是一个合法 JSON 对象，不要包裹 markdown 代码块，不要输出 JSON 之外的任何文字。格式："
+                  "{\"core\":\"一句话讲清全文核心结论(≤25字)\","
+                  "\"points\":[\"1. 有价值的完整要点：用一/两小句讲清机制、数据或结论\",\"2. ...\",\"3. ...\"],"
+                  "\"learn\":\"一句可执行的思考或观点(≤40字)\","
+                  "\"detail\":\"一段150-250字通俗讲解：用大白话讲清本篇的来龙去脉和为什么重要，先讲关系和画面再给结论\"}"
+                  "【重点突出】在 core、points、learn、detail 的所有文本里，把最关键的实词用 **双星号加粗** 标出来——"
+                  "包括关键结论、专业术语、具体数字与单位(如 **3.2Tbps**、**NCCL**、**PAM4**、**环拓扑**)。"
+                  "每句话里加粗 1-3 处最该被一眼看到的东西，不要整句全加粗，也不要因加粗而遗漏内容。")
+    user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。要点给我4-6条，每一条都要具体、有信息量，"
+            f"让人读完要点能大致掌握全文。记得把关键数字、术语、结论用 **加粗** 标出。")
     last_txt = ""
     for attempt in range(3):
         u = user
@@ -336,6 +340,13 @@ def summarize(article):
 def _esc(s):
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+
+def _rich(s):
+    """转义 HTML 后，把 LLM 返回的 **关键实词** 渲染成高亮加粗（变色 + 加重）。"""
+    if not s:
+        return ""
+    return re.sub(r"\*\*(.+?)\*\*", r'<strong class="hl">\1</strong>', _esc(s))
+
 def build_email(articles):
     from datetime import datetime
     now = datetime.now().strftime("%Y-%m-%d")
@@ -351,6 +362,10 @@ def build_email(articles):
       "ul.pts{list-style:none;margin:10px 0 6px;padding:0;} "
       "ul.pts li{position:relative;padding:5px 0 5px 22px;color:#334155;font-size:14px;line-height:1.6;} "
       "ul.pts li:before{content:'▸';position:absolute;left:5px;color:#0f766e;font-weight:700;} "
+      ".hl{color:#b45309;background:#fef3c7;font-weight:700;padding:0 2px;border-radius:3px;} "
+      ".core .hl{color:#0f766e;background:#ccfbf1;} "
+      ".learn .hl{color:#92400e;background:#fde68a;} "
+      ".det p .hl{color:#b45309;background:#fef3c7;font-weight:700;} "
       ".learn{background:#fffbeb;border-left:4px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:13px;margin:10px 0;border-radius:6px;} "
       ".det h4{margin:12px 0 4px;color:#0f766e;font-size:13px;} "
       ".det p{color:#333;font-size:14px;line-height:1.75;margin:4px 0 0;} "
@@ -370,14 +385,14 @@ def build_email(articles):
         parts.append(f"""<div class="card">
 <div class="rtitle"><span class="badge">{n}</span>{_esc(a['title'])}</div>""")
         if s.get("core"):
-            parts.append(f'<div class="core">💡 {_esc(s["core"])}</div>')
+            parts.append(f'<div class="core">💡 {_rich(s["core"])}</div>')
         if s.get("points"):
-            pts = "".join(f"<li>{_esc(p)}</li>" for p in s["points"])
+            pts = "".join(f"<li>{_rich(p)}</li>" for p in s["points"])
             parts.append(f'<ul class="pts">{pts}</ul>')
         if s.get("learn"):
-            parts.append(f'<div class="learn">✅ 值得学：{_esc(s["learn"])}</div>')
+            parts.append(f'<div class="learn">✅ 值得学：{_rich(s["learn"])}</div>')
         if s.get("detail"):
-            parts.append(f'<div class="det"><h4>📖 详细解读</h4><p>{_esc(s["detail"])}</p></div>')
+            parts.append(f'<div class="det"><h4>📖 详细解读</h4><p>{_rich(s["detail"])}</p></div>')
         for im in a["images"]:
             gi += 1
             if gi > TOTAL_IMAGE_CAP:

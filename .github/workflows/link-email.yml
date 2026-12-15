@@ -30,14 +30,16 @@ jobs:
 
       - name: Compile & send daily summary
         env:
+          # 大模型（用魔搭就把两个 MLLM_* 设成魔搭值；否则只用 DEEPSEEK_API_KEY）
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           MLLM_BASE_URL: ${{ secrets.MLLM_BASE_URL }}
           MLLM_MODEL: ${{ secrets.MLLM_MODEL }}
+          # 发信用你仓库现有的 secret 名
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
-          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          SMTP_USER: ${{ secrets.MAIL_USER }}
+          SMTP_PASS: ${{ secrets.MAIL_PASSWORD }}
+          EMAIL_FROM: ${{ secrets.MAIL_USER }}
+          EMAIL_TO: ${{ secrets.MAIL_RECIPIENT }}
           IMAGES_PER_ARTICLE: ${{ vars.IMAGES_PER_ARTICLE || '6' }}
         run: python main.py

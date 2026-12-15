@@ -57,3 +57,22 @@
 - ✅ **值得学**：**空正文别硬编摘要**：换渲染方式或手动取文，确认内容后再做分析。
 - 📖 **深入解读**：这次抓下来的东西，就像只拍了**书的封面**，翻开内页却全是空白。返回的文字全是微信文章页自带的**按钮和提示语**——"视频""小程序""点赞""在看"，这些属于**页面模板**，每篇公众号文章都有，跟作者写了什么毫无关系。中间那些孤零零的冒号、逗号、句号，是正文被剥掉后剩下的**标点骨架**，通常意味着内容靠 **JavaScript 动态渲染**或存在**反爬校验**。手里唯一的线索是那串链接，它**不含任何主题信息**。为什么这事重要：如果硬要"总结"，就只能**编造数字和术语**，产出看着专业却完全错误的笔记，风险远大于承认没读到。正确做法是**手动打开复制正文**，或补上 **UA/Cookie** 用渲染引擎重抓，再重新分析。
 
+### 超节点：大禹2.0 Scale-Up互联方案浅析——51.2T交换芯片下，GPU如何组网？
+- 📅 2026-12-15
+- 🔗 https://mp.weixin.qq.com/s/GQMdEE4eLejZOcXgJ_G8zQ?scene=1&click_id=790078519
+- 💡 **核心**：**51.2T交换芯片**决定超节点GPU**组网规模**
+- ▍**要点**：
+  - 1. 大禹2.0整机柜总高**44U**分区：41–44U放S0/BS0交换机，1–4U与37–40U为Power Shelf供电区，5–36U为计算交换区（Switch Tray居中、Compute Tray上下对称）；互联采用内外分级——柜内用**Cable Tray电互联**压成本保稳定，柜外按距离选**DAC/AEC/LPO/AOC/光模块**。
+  - 2. 工程规范硬指标：Cable Tray分列Busbar两侧、竖向覆盖半区GPU与交换端口，SI需满足**112Gbps**并向下兼容56Gbps，单Tray最长线长建议**≤1.2m**；Scale-Up交换芯片建议**≥25.6T**，PCIe架构需**≥144 lane**，以太协议要同时兼容**消息语义与内存语义**，兼顾大（>2KB）小（<2KB）包。
+  - 3. 单柜64卡是可量产基线：16个计算Tray（4GPU+1CPU，占16U）配**4颗51.2T**，每芯片128个400G端口，每GPU对每芯片用2×400G，合计4×2×400G=**3.2Tbps单向（双向800GB/s）**；铜缆总量32lane×2×64=**4096条差分对**，布线密度可控。
+  - 4. 单柜128卡代价陡增：32U空间只能拆成8U交换+8U Host+16U GPU Tray，Host与GPU Box按**1:2**、单Tray 8卡，需**8颗51.2T**、每GPU 8×400G；差分对翻倍到**8192条**，超过英伟达GB300 NVL72的**5184条**，线槽会挤占Busbar供电与液冷流道，板内串扰衰减也需高精度连接器与PCB补偿。
+  - 5. 双柜128卡用空间换灵活性：每柜回到64卡、4096条差分对，交换芯片**1:1扇出**并柜，另一半端口按**32×800G**出前面板跨柜；方案一双Switch（只开发一种Tray，但跨框两次转发、时延高、芯片贵），方案二**Switch+Retimer**（多投一款Retimer托盘，跨柜仍单跳、时延与单柜持平，实际部署成本更低）。
+  - 6. 多柜走**Leaf-Spine两级交换**：柜内Tray做Leaf、跨柜二级交换机做Spine，8个交换平面互不耦合；1024卡需**16个64卡机柜**，每柜4×800G上联，每平面配8台二级交换机、共**64台**；未来单通道演进到**224Gbps**，大禹3.0将探索**正交架构+Cable Tray**与**NPO近封装光学**。
+- ✅ **值得学**：评估超节点别只看单卡算力，要算差分对数量、跨柜跳数与每bit成本。
+- 📖 **深入解读**：超节点比的不是单卡多快，而是几百张GPU能不能像一台机器那样说话。大禹2.0的做法是：柜内用**Cable Tray铜缆**直连（便宜、稳、SI好控），柜外再按距离挑DAC/AEC/LPO/光模块。以**51.2T交换芯片**、GPU**双向800GB/s**为基准，单柜64卡只需4颗芯片、**4096条差分对**，这是能量产的密度基线；硬塞128卡就要8颗芯片、**8192条线**，比GB300 NVL72的5184条更密，线槽、供电和液冷流道都吃紧。于是退一步做**双柜128卡**：每柜回到64卡，跨柜走32×800G，并用**Switch+Retimer**保住单跳低时延。再往上靠**Leaf-Spine两级交换**，1024卡需16柜加64台二级交换机。
+- 🖼 **文中图片**（原文）：
+  - https://mmbiz.qpic.cn/mmbiz_png/wkFXWcD79d5tyawmFdcJ6uHfibdrblib0NDm7MxtWpmWzdyPQnTIOnUOv71oNiaicEDlLQkfxlOnx4roecq1SibkYEicRIcCuMleotI4ES73TUpLo/640?wx_fmt=png&from=appmsg
+  - https://mmbiz.qpic.cn/sz_mmbiz_jpg/wkFXWcD79d450V2wmNNG3u4h6hmc7yPCYvavVF5AO4wZuFbCCkRWc6AYTMMNowVHBvIVE9DLIhQWjqlyWJkJHlgDpspsomdAcTeY2gC8bo8/640?wx_fmt=jpeg
+  - https://mmbiz.qpic.cn/sz_mmbiz_jpg/wkFXWcD79d4retayUzL2kibRvrFZHnjhOg2ibNCurPCia0AActgOBo6scJ5QVX94SrOiatbcpqXtBsq0zorWQvhE6tHOuKtm8CCAfW1f3tbOEia4/640?wx_fmt=jpeg
+  - https://mmbiz.qpic.cn/mmbiz_png/wkFXWcD79d53wfhpTU4yAs93lVKW01LJIjVPXnLFoichsNI18yib9bfd1iciczIkaYU96IEKlLAbwBicTbV5fI25vCfUuicspys61icNgu7vZGTzm0/640?wx_fmt=png&from=appmsg
+

@@ -51,9 +51,9 @@ INBOX = os.environ.get("INBOX", "inbox.md")
 ARCHIVE = os.environ.get("ARCHIVE", "archive.md")
 
 # ── 图片与数量 ──────────────────────────────
-IMAGES_PER_ARTICLE = int(os.environ.get("IMAGES_PER_ARTICLE", "6"))
+IMAGES_PER_ARTICLE = int(os.environ.get("IMAGES_PER_ARTICLE", "4"))  # 每篇上限（防堆砌）
 MAX_IMAGE_BYTES = int(os.environ.get("MAX_IMAGE_BYTES", "800000"))
-TOTAL_IMAGE_CAP = int(os.environ.get("TOTAL_IMAGE_CAP", "40"))
+TOTAL_IMAGE_CAP = int(os.environ.get("TOTAL_IMAGE_CAP", "28"))       # 整封上限
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 
@@ -151,7 +151,7 @@ def git_commit():
     pass
 
 # ── 抓取正文与图片 ──────────────────────────
-def fetch_article(url):
+def fetch_article(url, art_idx=0):
     try:
         r = requests.get(url, headers={"User-Agent": UA, "Referer": url}, timeout=25)
         r.raise_for_status()
@@ -195,7 +195,9 @@ def fetch_article(url):
                 ctype = "image/jpeg"
             ext = {"image/jpeg": "jpg", "image/png": "png",
                    "image/gif": "gif", "image/webp": "webp"}[ctype]
-            cid = f"img{len(images)}"
+            # 关键修复：CID 全局唯一（文章索引+图索引），否则同一封里多篇文章
+            # 的 img0/img1 重复，客户端会把所有图都串到第一篇（超节点）上
+            cid = f"a{art_idx}i{len(images)}"
             images.append({"cid": cid, "data": ir.content, "mimetype": ctype,
                            "filename": f"{cid}.{ext}"})
             if len(images) >= IMAGES_PER_ARTICLE:
@@ -348,8 +350,8 @@ def main():
     print(f"📥 待处理链接 {len(links)} 条")
 
     articles, processed = [], []
-    for u in links:
-        a = fetch_article(u)
+    for idx, u in enumerate(links):
+        a = fetch_article(u, art_idx=idx)
         if not a["text"] and not a["images"]:
             print(f"⛔ 抓取失败跳过: {u}")
             continue

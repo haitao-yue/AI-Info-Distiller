@@ -193,12 +193,13 @@ def summarize(article):
             data = {}
         if not isinstance(data, dict):
             data = {}
-    return {
-        "core": str(data.get("core") or "").strip(),
-        "points": [str(x).strip() for x in (data.get("points") or []) if str(x).strip()],
-        "learn": str(data.get("learn") or "").strip(),
-        "detail": str(data.get("detail") or "").strip(),
-    }
+    core = str(data.get("core") or "").strip()
+    points = [str(x).strip() for x in (data.get("points") or []) if str(x).strip()]
+    learn = str(data.get("learn") or "").strip()
+    detail = str(data.get("detail") or "").strip()
+    if not (core or points or learn or detail) and txt.strip():
+        detail = txt.strip()[:600]   # 模型没按 JSON 返回时的兜底：把原文内容放进详细解读，避免卡片空白
+    return {"core": core, "points": points, "learn": learn, "detail": detail}
 
 # ── 邮件组装 ───────────────────────────────
 def _esc(s):

@@ -25,6 +25,7 @@ from email.mime.image import MIMEImage
 from email.header import Header
 from email.utils import formataddr
 from urllib.parse import urljoin
+import base64
 
 import requests
 from bs4 import BeautifulSoup
@@ -56,6 +57,44 @@ TOTAL_IMAGE_CAP = int(os.environ.get("TOTAL_IMAGE_CAP", "40"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 
+# ── GitHub 写回（用 Contents API，替代脆弱的子进程 git push）──
+GH_REPO = os.environ.get("GITHUB_REPOSITORY", "haitao-yue/AI-Info-Distiller")
+GH_TOKEN = os.environ.get("GH_WRITE_TOKEN", "") or os.environ.get("GITHUB_TOKEN", "")
+GH_BRANCH = os.environ.get("GH_BRANCH", "main")
+GH_REL = os.environ.get("GH_SUBDIR", "daily-link-email")   # 仓库内子目录，空为根
+
+
+def gh_request(method, api_path, payload=None):
+    url = f"https://api.github.com{api_path}"
+    headers = {"Authorization": f"Bearer {GH_TOKEN}",
+               "Accept": "application/vnd.github+json"}
+    r = requests.request(method, url, json=payload, headers=headers, timeout=30)
+    return r
+
+
+def gh_read_file(rel_path):
+    """读取仓库内某文件内容；不存在返回 None。rel_path 相对 GH_REL 目录。"""
+    full = f"{GH_REL}/{rel_path}" if GH_REL else rel_path
+    r = gh_request("GET", f"/repos/{GH_REPO}/contents/{full}?ref={GH_BRANCH}")
+    if r.status_code != 200:
+        return None
+    return r.json()
+
+
+def gh_write_file(rel_path, new_content, commit_msg):
+    """PUT 覆盖仓库内某文件（读当前 sha 再写，保证更新而非新建）。"""
+    full = f"{GH_REL}/{rel_path}" if GH_REL else rel_path
+    cur = gh_read_file(rel_path)
+    payload = {"message": commit_msg, "branch": GH_BRANCH,
+               "content": base64.b64encode(new_content.encode("utf-8")).decode()}
+    if cur and cur.get("sha"):
+        payload["sha"] = cur["sha"]
+    r = gh_request("PUT", f"/repos/{GH_REPO}/contents/{full}", payload)
+    if r.status_code in (200, 201):
+        return True
+    print(f"  ⚠️ 库内文件写回失败 {rel_path}: {r.status_code} {r.text[:160]}")
+    return False
+
 # ── 收件箱读取 ───────────────────────────────
 def read_links_raw():
     out = []
@@ -74,32 +113,42 @@ def read_links():
     return out
 
 def archive_and_clear(processed):
-    from datetime import datetime
+    """用 GitHub Contents API 把已处理链接写进 archive（去重），并清空 inbox。
+    不再依赖子进程 git push，保证真的落库 → 不会重复发信。"""
     pset = set(processed)
     kept = [u for u in read_links_raw() if u not in pset]
+    new_inbox = "# 收件箱：每行一个文章链接（# 开头为注释）\n" + "\n".join(kept) + ("\n" if kept else "")
+
     with open(INBOX, "w", encoding="utf-8") as f:
-        f.write("# 收件箱：每行一个文章链接（# 开头为注释）\n")
-        for u in kept:
-            f.write(u + "\n")
-    with open(ARCHIVE, "a", encoding="utf-8") as f:
-        f.write(f"\n## {datetime.now().strftime('%Y-%m-%d')} 处理 {len(processed)} 篇\n")
-        for u in processed:
-            f.write(u + "\n")
+        f.write(new_inbox)   # 先写本地，方便调试
+
+    # 读远端 archive，去重后追加
+    arch_remote = gh_read_file(ARCHIVE)
+    if arch_remote and arch_remote.get("content"):
+        arch = base64.b64decode(arch_remote["content"]).decode("utf-8", "replace")
+    else:
+        arch = ""
+    already = {ln.strip() for ln in arch.splitlines() if ln.strip().startswith(("http://", "https://"))}
+    new_links = [u for u in processed if u not in already]
+    if new_links:
+        from datetime import datetime
+        today = datetime.now().strftime("%Y-%m-%d")
+        arch += f"\n## {today} 处理 {len(new_links)} 篇\n" + "\n".join(new_links) + "\n"
+    with open(ARCHIVE, "w", encoding="utf-8") as f:
+        f.write(arch)
+
+    ok_a = gh_write_file(ARCHIVE, arch, "[auto] 归档已处理链接（去重）")
+    ok_i = gh_write_file(INBOX, new_inbox, "[auto] 清空收件箱（今日已发送）")
+    if ok_a and ok_i:
+        print("🗂 已用 GitHub API 归档并清空收件箱（保证不重复）。")
+    else:
+        print("⚠️ 远端写回未完全成功——请人工检查，但不影响已发送的邮件。")
+
 
 def git_commit():
-    try:
-        import subprocess
-        subprocess.run(["git", "config", "user.name", "Daily-Link-Compiler"], check=False, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "daily-link@users.noreply.github.com"], check=False, capture_output=True)
-        subprocess.run(["git", "add", INBOX, ARCHIVE], check=False, capture_output=True)
-        r = subprocess.run(["git", "commit", "-m", "[auto] daily link email: 清空收件箱并归档"], check=False, capture_output=True)
-        if r.returncode == 0:
-            subprocess.run(["git", "push"], check=False, capture_output=True)
-            print("🗂 收件箱已清空并提交。")
-        else:
-            print("（本次无变更，无需提交）")
-    except Exception as e:
-        print(f"⚠️ 提交失败(不影响已发送): {e}")
+    """已由 archive_and_clear 的 Contents API 写回取代（保留占位，不执行），
+    避免子进程 git push 在 Actions 里静默失败导致重复发信。"""
+    pass
 
 # ── 抓取正文与图片 ──────────────────────────
 def fetch_article(url):

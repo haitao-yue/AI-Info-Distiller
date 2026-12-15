@@ -150,21 +150,39 @@ def fetch_article(url):
 
 # ── LLM 归纳 ───────────────────────────────
 def summarize(article):
+    import json
+    system = ("你是资深行业分析师与科普作者，擅长把长文压缩成『一眼看懂、又能深入学懂』的中文学习笔记。"
+              "回答必须严格是一个合法 JSON 对象，不要包裹 markdown 代码块，不要输出 JSON 之外的任何文字。格式："
+              "{\"core\":\"一句话讲清核心观点(20字内)\","
+              "\"points\":[\"要点1（含具体数据/术语）\",\"要点2\",\"要点3\",\"要点4\"],"
+              "\"learn\":\"一句值得记住或可执行的思考点\","
+              "\"detail\":\"一段200-280字通俗讲解：用大白话把本篇的机制、逻辑、为什么重要讲清楚，先讲关系和画面再给结论，尽量保留文中的具体数字和术语\"}")
+    user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。")
     try:
         r = client.chat.completions.create(
             model=MLLM_MODEL,
-            messages=[
-                {"role": "system", "content": "你是资深行业分析师，把文章压缩成高质量学习笔记。"},
-                {"role": "user", "content": f"标题：{article['title']}\n正文：{article['text']}\n\n"
-                    "请按下面结构输出，仅输出该结构：\n"
-                    "核心：一句话概括\n要点：\n- (3到5条，含具体数据/术语)\n值得学：一句可执行的思考点"},
-            ],
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             temperature=0.4,
         )
-        return r.choices[0].message.content.strip()
+        txt = r.choices[0].message.content.strip()
     except Exception as e:
         print(f"⚠️ 归纳失败: {e}")
-        return "核心：未能生成摘要\n要点：- （模型调用失败）"
+        return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
+    data = {}
+    m = re.search(r"\{.*\}", txt, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    return {
+        "core": str(data.get("core") or "").strip(),
+        "points": [str(x).strip() for x in (data.get("points") or []) if str(x).strip()],
+        "learn": str(data.get("learn") or "").strip(),
+        "detail": str(data.get("detail") or "").strip(),
+    }
 
 # ── 邮件组装 ───────────────────────────────
 def _esc(s):
@@ -173,31 +191,56 @@ def _esc(s):
 def build_email(articles):
     from datetime import datetime
     now = datetime.now().strftime("%Y-%m-%d")
-    html_parts = [f"""
-<html><body style="font-family:'Segoe UI',Arial,'Microsoft YaHei',sans-serif;background:#f4f5f7;margin:0;padding:24px;">
-<h2 style="color:#1E8E94;">📚 每日知识汇总 · {now}</h2>
-<p style="color:#666;">本次整理 <b>{len(articles)}</b> 篇 · 原文图片保留 · 全文链接在末尾</p>
-<hr style="border:none;border-top:1px solid #ddd;">"""]
+    css = ("<style>"
+      "body{font-family:'Segoe UI',Arial,'Microsoft YaHei',sans-serif;background:#eef1f4;margin:0;padding:20px;} "
+      ".wrap{max-width:700px;margin:0 auto;} "
+      "h2{color:#0f766e;margin:8px 0 2px;font-size:22px;} "
+      ".sub{color:#64748b;font-size:13px;margin:4px 0 16px;} "
+      ".card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px 20px;margin:0 0 16px;} "
+      ".rtitle{font-size:16px;font-weight:700;color:#0f172a;margin:0 0 8px;line-height:1.4;} "
+      ".badge{display:inline-block;background:#0f766e;color:#fff;border-radius:8px;padding:1px 9px;margin-right:7px;font-size:13px;} "
+      ".core{background:#ecfdf5;border-left:4px solid #0f766e;padding:10px 12px;color:#115e59;font-weight:600;font-size:14px;margin:10px 0;border-radius:6px;} "
+      "ul.pts{list-style:none;margin:10px 0 6px;padding:0;} "
+      "ul.pts li{position:relative;padding:5px 0 5px 22px;color:#334155;font-size:14px;line-height:1.6;} "
+      "ul.pts li:before{content:'▸';position:absolute;left:5px;color:#0f766e;font-weight:700;} "
+      ".learn{background:#fffbeb;border-left:4px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:13px;margin:10px 0;border-radius:6px;} "
+      ".det h4{margin:12px 0 4px;color:#0f766e;font-size:13px;} "
+      ".det p{color:#333;font-size:14px;line-height:1.75;margin:4px 0 0;} "
+      ".img{max-width:100%;border-radius:8px;margin:10px 0 2px;} "
+      "a.link{display:inline-block;background:#0f766e;color:#fff !important;text-decoration:none;border-radius:8px;padding:7px 14px;font-size:13px;} "
+      ".app h3{color:#0f766e;margin:16px 0 6px;} "
+      ".app ol{color:#0f172a;font-size:14px;line-height:1.8;padding-left:20px;} "
+      ".app a{color:#0f766e;} "
+      ".foot{color:#94a3b8;font-size:12px;margin-top:14px;}"
+      "</style>")
+    parts = [f"""<html><head>{css}</head><body><div class="wrap">
+<h2>📚 每日知识汇总 · {now}</h2>
+<p class="sub">本次 {len(articles)} 篇 · AI 归纳 · 图片保留自原文 · 全文链接在文末</p>"""]
     appendix, gi = [], 0
     for n, a in enumerate(articles, 1):
-        html_parts.append(f"""
-<div style="background:#fff;border-radius:12px;padding:18px 20px;margin:14px 0;box-shadow:0 1px 4px rgba(0,0,0,.08);">
-<h3 style="margin:0 0 8px;color:#111;">{n}. {_esc(a['title'])}</h3>""")
+        s = a.get("summary") or {}
+        parts.append(f"""<div class="card">
+<div class="rtitle"><span class="badge">{n}</span>{_esc(a['title'])}</div>""")
+        if s.get("core"):
+            parts.append(f'<div class="core">💡 {_esc(s["core"])}</div>')
+        if s.get("points"):
+            pts = "".join(f"<li>{_esc(p)}</li>" for p in s["points"])
+            parts.append(f'<ul class="pts">{pts}</ul>')
+        if s.get("learn"):
+            parts.append(f'<div class="learn">✅ 值得学：{_esc(s["learn"])}</div>')
+        if s.get("detail"):
+            parts.append(f'<div class="det"><h4>📖 详细解读</h4><p>{_esc(s["detail"])}</p></div>')
         for im in a["images"]:
             gi += 1
             if gi > TOTAL_IMAGE_CAP:
                 break
-            html_parts.append(f'<img src="cid:{im["cid"]}" style="max-width:100%;border-radius:6px;margin:6px 0;"/>')
-        html_parts.append(f'<div style="color:#333;line-height:1.6;font-size:14px;">{_esc(a["text"])}</div>'
-                          f'<p style="margin-top:10px;"><a href="{a["url"]}" style="color:#1E8E94;">🔗 阅读原文链接</a></p></div>')
+            parts.append(f'<img class="img" src="cid:{im["cid"]}"/>')
+        parts.append(f'<p style="margin-top:10px;"><a class="link" href="{a["url"]}">🔗 阅读原文</a></p></div>')
         appendix.append(f'<li><a href="{a["url"]}">{_esc(a["title"])}</a></li>')
-    html_parts.append(f"""
-<h3 style="color:#1E8E94;">🔗 本期全部原文链接</h3>
-<ol>{''.join(appendix)}</ol>
-<p style="color:#999;font-size:12px;">由 GitHub Actions 定时生成 · AI 归纳 · 图片保留自原文</p>
-</body></html>""")
+    parts.append(f"""<div class="app"><h3>🔗 本期全部原文链接</h3><ol>{''.join(appendix)}</ol></div>
+<p class="foot">由 GitHub Actions 每日 09:30 定时生成 · AI 归纳 · 图片保留自原文</p></div></body></html>""")
     subject = f"【{EMAIL_SUBJECT}】{now}（{len(articles)} 篇）"
-    return subject, "".join(html_parts)
+    return subject, "".join(parts)
 
 # ── 发送 ───────────────────────────────────
 def send(subject, body_html, articles):
@@ -238,10 +281,11 @@ def main():
         if not a["text"] and not a["images"]:
             print(f"⛔ 抓取失败跳过: {u}")
             continue
-        a["text"] = summarize(a)
+        a["summary"] = summarize(a)
         articles.append(a)
         processed.append(u)
-        print(f"✅ {a['title'][:40]}（图 {len(a['images'])}）")
+        sm = a["summary"]
+        print(f"✅ {a['title'][:40]}（图 {len(a['images'])}）｜核心:{sm['core'][:30]} 要点{len(sm['points'])}条 解读{len(sm['detail'])}字")
 
     if not articles:
         print("⚠️ 无可整理文章，不发送。")

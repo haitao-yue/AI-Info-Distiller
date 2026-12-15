@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Daily Link → Knowledge Email（邮箱收件箱版）
+"""Daily Link → Knowledge Email（仓库收件箱版）
 
-用法：把想整理的文章链接发一封邮件到你的 QQ 邮箱(如 2044958276@qq.com)，
-     每天 09:30（北京时间）本脚本由 GitHub Actions 定时调用：
- 1. IMAP 登录该邮箱，取未读邮件里的链接（去重）
+用法：把想整理的文章链接贴进仓库里的 inbox.md（每行一个）——
+     每天 09:30（北京时间）由 GitHub Actions 定时调用：
+ 1. 读 inbox.md 里的链接（去重）
  2. 逐篇抓原文正文 + 下载原文相关图片
  3. LLM 归纳成「核心 + 要点 + 值得学」
- 4. 生成图文 HTML 邮件（图片内嵌 CID）发送汇总
- 5. 发送成功后把已处理的邮件标记已读（下一次不重复）
+ 4. 生成图文 HTML 邮件（图片内嵌 CID）发到你的邮箱
+ 5. 发送成功后清空 inbox.md、把处理过的链接追加到 archive.md，并 git commit
+    （用内置 GITHUB_TOKEN，需 workflow 里 contents: write）
 
-依赖：requests beautifulsoup4 lxml openai  （workflow 已装；IMAP 用标准库 imaplib）
+依赖：requests beautifulsoup4 lxml openai  （workflow 已装）
 """
 import os
 import re
 import sys
 import ssl
-import imaplib
 import smtplib
-from email import policy
-from email.parser import BytesParser
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
@@ -37,20 +35,18 @@ MLLM_BASE_URL = os.environ.get("MLLM_BASE_URL", "https://api.deepseek.com")
 MLLM_MODEL = os.environ.get("MLLM_MODEL", "deepseek-chat")
 client = OpenAI(api_key=API_KEY, base_url=MLLM_BASE_URL)
 
-# ── 邮箱（收件箱 = 你发链接的邮箱；发送 = 同一个授权码）──
-IMAP_HOST = os.environ.get("IMAP_HOST", "imap.qq.com")
-IMAP_PORT = int(os.environ.get("IMAP_PORT", "993"))
-IMAP_USER = os.environ.get("IMAP_USER", "2044958276@qq.com")
-IMAP_PASS = os.environ.get("IMAP_PASS", "")          # QQ邮箱「授权码」
-MAILBOX = os.environ.get("MAILBOX", "INBOX")
-
+# ── 邮件（只用来发信）──────────────────────
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.qq.com")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "465"))
-SMTP_USER = os.environ.get("SMTP_USER", IMAP_USER)
-SMTP_PASS = os.environ.get("SMTP_PASS", IMAP_PASS)   # 同一个授权码
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASS = os.environ.get("SMTP_PASS", "")           # QQ邮箱「授权码」
 EMAIL_FROM = os.environ.get("EMAIL_FROM", SMTP_USER)
 EMAIL_TO = [e.strip() for e in os.environ.get("EMAIL_TO", "").split(",") if e.strip()]
 EMAIL_SUBJECT = os.environ.get("EMAIL_SUBJECT", "每日知识汇总")
+
+# ── 收件箱（仓库里的文件）───────────────────
+INBOX = os.environ.get("INBOX", "inbox.md")
+ARCHIVE = os.environ.get("ARCHIVE", "archive.md")
 
 # ── 图片与数量 ──────────────────────────────
 IMAGES_PER_ARTICLE = int(os.environ.get("IMAGES_PER_ARTICLE", "6"))
@@ -59,75 +55,50 @@ TOTAL_IMAGE_CAP = int(os.environ.get("TOTAL_IMAGE_CAP", "40"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 
-# 可选：也支持从仓库 inbox.md 读链接（每行一个）；没有就只用邮箱收件箱
-FILE_INBOX = os.environ.get("FILE_INBOX", "inbox.md")
-
-# ── 收件箱读取：邮箱(IMAP) + 可选 inbox.md ─────────
-def _extract_links(body):
-    links = re.findall(r'https?://[^\s\])}"\']+', body or "")
-    out, seen = [], set()
-    for u in links:
-        u = u.rstrip(".,;:?!)")
-        if u.startswith("http://") or u.startswith("https://"):
-            if u not in seen:
-                seen.add(u); out.append(u)
+# ── 收件箱读取 ───────────────────────────────
+def read_links_raw():
+    out = []
+    if os.path.exists(INBOX):
+        for ln in open(INBOX, encoding="utf-8"):
+            ln = ln.strip()
+            if ln.startswith("http://") or ln.startswith("https://"):
+                out.append(ln)
     return out
 
-def imap_unread_links():
-    """返回 (连接, [(uid, [links]))。发送成功后由调用方标记已读。"""
-    conn = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
-    conn.login(IMAP_USER, IMAP_PASS)
-    typ, _ = conn.select(MAILBOX, readonly=False)
-    if typ != "OK":
-        conn.logout(); return None, []
-    typ, data = conn.uid("search", None, "UNSEEN")
-    if typ != "OK":
-        conn.logout(); return None, []
-    mails = []
-    for num in data[0].split():
-        try:
-            typ, msg = conn.uid("fetch", num, "(RFC822)")
-            raw = msg[0][1]
-            msgobj = BytesParser(policy=policy.default).parsebytes(raw)
-            links = _extract_links(_plain_body(msgobj))
-            if links:
-                mails.append((num, links))
-        except Exception:
-            continue
-    return conn, mails
-
-def _plain_body(msg):
-    if msg.is_multipart():
-        buf = []
-        for part in msg.walk():
-            ct = part.get_content_type() or ""
-            try:
-                payload = part.get_content()
-            except Exception:
-                continue
-            if isinstance(payload, str):
-                if ct == "text/plain":
-                    return payload
-                if ct == "text/html":
-                    buf.append(re.sub(r"<[^>]+>", " ", payload))
-        return " ".join(buf)
-    try:
-        return msg.get_content() or ""
-    except Exception:
-        return ""
-
-def file_inbox_links():
-    if not FILE_INBOX or not os.path.exists(FILE_INBOX):
-        return []
-    return [ln.strip() for ln in open(FILE_INBOX, encoding="utf-8")
-            if ln.strip().startswith(("http://", "https://"))]
-
-def dedupe(links):
+def read_links():
     seen, out = set(), []
-    for u in links:
+    for u in read_links_raw():
         if u not in seen:
             seen.add(u); out.append(u)
     return out
+
+def archive_and_clear(processed):
+    from datetime import datetime
+    pset = set(processed)
+    kept = [u for u in read_links_raw() if u not in pset]
+    with open(INBOX, "w", encoding="utf-8") as f:
+        f.write("# 收件箱：每行一个文章链接（# 开头为注释）\n")
+        for u in kept:
+            f.write(u + "\n")
+    with open(ARCHIVE, "a", encoding="utf-8") as f:
+        f.write(f"\n## {datetime.now().strftime('%Y-%m-%d')} 处理 {len(processed)} 篇\n")
+        for u in processed:
+            f.write(u + "\n")
+
+def git_commit():
+    try:
+        import subprocess
+        subprocess.run(["git", "config", "user.name", "Daily-Link-Compiler"], check=False, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "daily-link@users.noreply.github.com"], check=False, capture_output=True)
+        subprocess.run(["git", "add", INBOX, ARCHIVE], check=False, capture_output=True)
+        r = subprocess.run(["git", "commit", "-m", "[auto] daily link email: 清空收件箱并归档"], check=False, capture_output=True)
+        if r.returncode == 0:
+            subprocess.run(["git", "push"], check=False, capture_output=True)
+            print("🗂 收件箱已清空并提交。")
+        else:
+            print("（本次无变更，无需提交）")
+    except Exception as e:
+        print(f"⚠️ 提交失败(不影响已发送): {e}")
 
 # ── 抓取正文与图片 ──────────────────────────
 def fetch_article(url):
@@ -251,22 +222,17 @@ def send(subject, body_html, articles):
     srv.login(SMTP_USER, SMTP_PASS)
     srv.sendmail(EMAIL_FROM, EMAIL_TO, msg.as_string())
     srv.quit()
+    print(f"✅ 邮件已发送：{subject}")
 
 # ── 主流程 ─────────────────────────────────
 def main():
-    conn, mails = imap_unread_links()
-    file_links = file_inbox_links()
-    mail_links = []
-    for _uid, links in mails:
-        mail_links.extend(links)
-    links = dedupe(mail_links + file_links)
+    links = read_links()
     if not links:
-        print("📭 邮箱收件箱无未读链接，今日不发送。")
-        if conn: conn.logout()
+        print("📭 仓库收件箱 inbox.md 无链接，今日不发送。")
         return
-    print(f"📥 待处理链接 {len(links)} 条（来自 {len(mails)} 封邮箱未读）")
+    print(f"📥 待处理链接 {len(links)} 条")
 
-    articles = []
+    articles, processed = [], []
     for u in links:
         a = fetch_article(u)
         if not a["text"] and not a["images"]:
@@ -274,42 +240,22 @@ def main():
             continue
         a["text"] = summarize(a)
         articles.append(a)
+        processed.append(u)
         print(f"✅ {a['title'][:40]}（图 {len(a['images'])}）")
 
     if not articles:
         print("⚠️ 无可整理文章，不发送。")
-        if conn: conn.logout()
         return
 
     subject, body = build_email(articles)
     try:
         send(subject, body, articles)
     except Exception as e:
-        print(f"❌ 发送失败，收件箱邮件未标记已读（链接将保留）：{e}")
-        if conn: conn.logout()
+        print(f"❌ 发送失败，收件箱未清理（链接保留明早重试）：{e}")
         sys.exit(1)
 
-    # 发送成功 → 这些邮件标记已读，下次不重复
-    if conn:
-        try:
-            for uid, _ in mails:
-                conn.uid("STORE", uid, "+FLAGS", r"(\Seen)")
-            conn.logout()
-            print(f"🗂 已把 {len(mails)} 封收件箱邮件标记为已读，下次不重复。")
-        except Exception as e:
-            try: conn.logout()
-            except Exception: pass
-            print(f"⚠️ 标记已读失败(不影响本次发送): {e}")
-    if FILE_INBOX and os.path.exists(FILE_INBOX):
-        _file_archive(links)
-
-def _file_archive(processed):
-    pset = set(processed)
-    kept = [u for u in file_inbox_links() if u not in pset]
-    with open(FILE_INBOX, "w", encoding="utf-8") as f:
-        f.write("# 收件箱（备用，每行一个链接；主通道是发邮件到邮箱）\n")
-        for u in kept:
-            f.write(u + "\n")
+    archive_and_clear(processed)   # 清 inbox、追加 archive
+    git_commit()                   # 提交，让下一次不重复
 
 if __name__ == "__main__":
     main()

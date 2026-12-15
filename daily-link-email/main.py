@@ -166,40 +166,46 @@ def summarize(article):
               "\"learn\":\"一句可执行的思考或观点(≤40字)\","
               "\"detail\":\"一段150-250字通俗讲解：用大白话讲清本篇的来龙去脉和为什么重要，先讲关系和画面再给结论，保留文中关键数字与术语\"}")
     user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。要点给我4-6条，每一条都要具体、有信息量，让人读完要点能大致掌握全文。")
-    txt = ""
-    for attempt in range(4):
+    last_txt = ""
+    for attempt in range(3):
+        u = user
+        if attempt > 0:
+            u = user + "\n（注意：上一次输出不是合法 JSON。这次必须严格只输出一个 JSON 对象，以{开头以}结尾，不要任何解释、代码块、或其它文字。）"
         try:
             r = client.chat.completions.create(
                 model=MLLM_MODEL,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": u}],
                 temperature=0.4,
             )
             txt = r.choices[0].message.content.strip()
-            break
         except Exception as e:
             msg = str(e)
-            if attempt < 3 and ("429" in msg or "rate" in msg.lower() or "Too many" in msg):
+            if ("429" in msg or "rate" in msg.lower() or "Too many" in msg) and attempt < 3:
                 print(f"⏳ 遇限流(429)，{attempt+1}秒后重试…")
                 time.sleep(attempt + 1)
-            else:
-                print(f"⚠️ 归纳失败: {e}")
-                return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
-    data = {}
-    m = re.search(r"\{.*\}", txt, re.S)
-    if m:
-        try:
-            data = json.loads(m.group(0))
-        except Exception:
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-    core = str(data.get("core") or "").strip()
-    points = [str(x).strip() for x in (data.get("points") or []) if str(x).strip()]
-    learn = str(data.get("learn") or "").strip()
-    detail = str(data.get("detail") or "").strip()
-    if not (core or points or learn or detail) and txt.strip():
-        detail = txt.strip()[:600]   # 模型没按 JSON 返回时的兜底：把原文内容放进详细解读，避免卡片空白
-    return {"core": core, "points": points, "learn": learn, "detail": detail}
+                continue
+            print(f"⚠️ 归纳失败: {e}")
+            return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
+        last_txt = txt
+        data = {}
+        m = re.search(r"\{.*\}", txt, re.S)
+        if m:
+            try:
+                data = json.loads(m.group(0))
+            except Exception:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+        core = str(data.get("core") or "").strip()
+        points = [str(x).strip() for x in (data.get("points") or []) if str(x).strip()]
+        learn = str(data.get("learn") or "").strip()
+        detail = str(data.get("detail") or "").strip()
+        if core or points or learn or detail:
+            return {"core": core, "points": points, "learn": learn, "detail": detail}
+        if not txt.strip():
+            return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
+        print(f"↻ 模型未按JSON返回，第{attempt+2}次重试…")
+    return {"core": "", "points": [], "learn": "", "detail": last_txt[:600]}
 
 # ── 邮件组装 ───────────────────────────────
 def _esc(s):

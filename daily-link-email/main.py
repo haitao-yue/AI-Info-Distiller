@@ -16,6 +16,7 @@
 import os
 import re
 import sys
+import time
 import ssl
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -157,23 +158,32 @@ def fetch_article(url):
 # ── LLM 归纳 ───────────────────────────────
 def summarize(article):
     import json
-    system = ("你是资深行业分析师与科普作者，擅长把长文压缩成『一眼看懂、又能深入学懂』的中文学习笔记。"
+    import time
+    system = ("你是资深行业分析师与科普作者，擅长把长文浓缩成『一眼看懂、又能深入学懂』的中文学习笔记。"
               "回答必须严格是一个合法 JSON 对象，不要包裹 markdown 代码块，不要输出 JSON 之外的任何文字。格式："
-              "{\"core\":\"一句话讲清核心观点(20字内)\","
-              "\"points\":[\"要点1（含具体数据/术语）\",\"要点2\",\"要点3\",\"要点4\"],"
-              "\"learn\":\"一句值得记住或可执行的思考点\","
-              "\"detail\":\"一段200-280字通俗讲解：用大白话把本篇的机制、逻辑、为什么重要讲清楚，先讲关系和画面再给结论，尽量保留文中的具体数字和术语\"}")
-    user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。")
-    try:
-        r = client.chat.completions.create(
-            model=MLLM_MODEL,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            temperature=0.4,
-        )
-        txt = r.choices[0].message.content.strip()
-    except Exception as e:
-        print(f"⚠️ 归纳失败: {e}")
-        return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
+              "{\"core\":\"一句话讲清全文核心结论(≤25字)\","
+              "\"points\":[\"1. 有价值的完整要点：用一/两小句讲清机制、数据或结论，尽量含原文的具体数字与术语，不要只给关键词\",\"2. ...\",\"3. ...\",\"4. ...\"],"
+              "\"learn\":\"一句可执行的思考或观点(≤40字)\","
+              "\"detail\":\"一段150-250字通俗讲解：用大白话讲清本篇的来龙去脉和为什么重要，先讲关系和画面再给结论，保留文中关键数字与术语\"}")
+    user = (f"文章标题：{article['title']}\n\n正文：{article['text']}\n\n请只输出上述 JSON。要点给我4-6条，每一条都要具体、有信息量，让人读完要点能大致掌握全文。")
+    txt = ""
+    for attempt in range(4):
+        try:
+            r = client.chat.completions.create(
+                model=MLLM_MODEL,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                temperature=0.4,
+            )
+            txt = r.choices[0].message.content.strip()
+            break
+        except Exception as e:
+            msg = str(e)
+            if attempt < 3 and ("429" in msg or "rate" in msg.lower() or "Too many" in msg):
+                print(f"⏳ 遇限流(429)，{attempt+1}秒后重试…")
+                time.sleep(attempt + 1)
+            else:
+                print(f"⚠️ 归纳失败: {e}")
+                return {"core": "未能生成摘要", "points": [], "learn": "", "detail": ""}
     data = {}
     m = re.search(r"\{.*\}", txt, re.S)
     if m:
@@ -292,6 +302,7 @@ def main():
         processed.append(u)
         sm = a["summary"]
         print(f"✅ {a['title'][:40]}（图 {len(a['images'])}）｜核心:{sm['core'][:30]} 要点{len(sm['points'])}条 解读{len(sm['detail'])}字")
+        time.sleep(1.2)   # 批量多篇时降温，避免魔搭 429
 
     if not articles:
         print("⚠️ 无可整理文章，不发送。")

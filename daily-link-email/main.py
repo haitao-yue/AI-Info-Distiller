@@ -114,7 +114,13 @@ def fetch_article(url):
             return {"url": url, "title": url, "text": "", "images": []}
 
     soup = BeautifulSoup(html, "lxml")
-    title = soup.find("title").get_text(strip=True) if soup.find("title") else url
+    t = soup.find("title")
+    title = t.get_text(strip=True) if t else ""
+    if not title:
+        og = soup.find("meta", property="og:title") or soup.find("meta", attrs={"name": "og:title"})
+        title = (og.get("content") or "").strip() if og else ""
+    if not title:
+        title = url
     body = soup.find(attrs={"id": "js_content"}) or soup.body or soup
     for tag in body(["script", "style", "noscript", "header", "footer", "nav"]):
         tag.decompose()

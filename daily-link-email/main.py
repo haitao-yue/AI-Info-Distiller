@@ -112,8 +112,11 @@ def read_links():
             seen.add(u); out.append(u)
     return out
 
-def archive_and_clear(processed):
-    """用 GitHub Contents API 把已处理链接写进 archive（去重），并清空 inbox。
+def archive_and_clear(processed, articles=None, kb_file="knowledge-base.md"):
+    """用 GitHub Contents API：
+      - 把已处理链接追加进 archive（去重）
+      - 把每篇完整结构化笔记累积进 knowledge-base.md（长期知识库，去重）
+      - 清空 inbox
     不再依赖子进程 git push，保证真的落库 → 不会重复发信。"""
     pset = set(processed)
     kept = [u for u in read_links_raw() if u not in pset]
@@ -137,12 +140,83 @@ def archive_and_clear(processed):
     with open(ARCHIVE, "w", encoding="utf-8") as f:
         f.write(arch)
 
+    # ── 长期知识库：knowledge-base.md（累积全部文章，去重）──
+    kb_updated = False
+    if articles:
+        kb = _load_kb(kb_file)
+        kb_links = _kb_links(kb)
+        new_docs = [a for a in articles if a["url"] not in kb_links]
+        app = []
+        for a in new_docs:
+            app.append(_render_kb_entry(a))
+        if app:
+            kb = kb.rstrip() + "\n\n" + "\n".join(app) + "\n"
+            with open(kb_file, "w", encoding="utf-8") as f:
+                f.write(kb)
+            kb_updated = True
+
     ok_a = gh_write_file(ARCHIVE, arch, "[auto] 归档已处理链接（去重）")
     ok_i = gh_write_file(INBOX, new_inbox, "[auto] 清空收件箱（今日已发送）")
-    if ok_a and ok_i:
-        print("🗂 已用 GitHub API 归档并清空收件箱（保证不重复）。")
+    ok_kb = True
+    if kb_updated:
+        ok_kb = gh_write_file(kb_file, kb, "[auto] 知识库新增文章（去重累积）")
+    if ok_a and ok_i and ok_kb:
+        print("🗂 已用 GitHub API 归档、更新知识库并清空收件箱（保证不重复）。")
     else:
         print("⚠️ 远端写回未完全成功——请人工检查，但不影响已发送的邮件。")
+
+
+def _load_kb(kb_file):
+    r = gh_read_file(kb_file)
+    if r and r.get("content"):
+        return base64.b64decode(r["content"]).decode("utf-8", "replace")
+    header = ("# 📚 文章知识库（长期累积）\n\n"
+              "> 所有处理过的文章完整笔记都沉淀在这里，按日期累积，可检索、可给 AI 当记忆。\n"
+              "> 每天 09:30 处理后自动追加；同链接只会记一次，绝不重复。\n\n")
+    return header
+
+
+def _kb_links(kb):
+    out = set()
+    for ln in kb.splitlines():
+        ln = ln.strip()
+        m = re.search(r"\((https?://[^)]+)\)", ln)
+        if m:
+            out.add(m.group(1))
+            continue
+        if ln.startswith("- 🔗 "):
+            url = ln[4:].strip()
+            # 去掉可能的 md 链接末端
+            url = url.split(" ")[0].rstrip(")")
+            if url.startswith(("http://", "https://")):
+                out.add(url)
+    return out
+
+
+def _render_kb_entry(a):
+    from datetime import datetime
+    s = a.get("summary") or {}
+    date = datetime.now().strftime("%Y-%m-%d")
+    lines = [f"### {a['title']}",
+             f"- 📅 {date}",
+             f"- 🔗 {a['url']}"]
+    if s.get("core"):
+        lines.append(f"- 💡 **核心**：{s['core']}")
+    if s.get("points"):
+        lines.append("- ▍**要点**：")
+        for p in s["points"]:
+            lines.append(f"  - {p}")
+    if s.get("learn"):
+        lines.append(f"- ✅ **值得学**：{s['learn']}")
+    if s.get("detail"):
+        lines.append(f"- 📖 **深入解读**：{s['detail']}")
+    if a.get("images"):
+        lines.append("- 🖼 **文中图片**（原文）：")
+        for im in a["images"]:
+            if im.get("src"):
+                lines.append(f"  - {im['src']}")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def git_commit():
@@ -199,7 +273,7 @@ def fetch_article(url, art_idx=0):
             # 的 img0/img1 重复，客户端会把所有图都串到第一篇（超节点）上
             cid = f"a{art_idx}i{len(images)}"
             images.append({"cid": cid, "data": ir.content, "mimetype": ctype,
-                           "filename": f"{cid}.{ext}"})
+                           "filename": f"{cid}.{ext}", "src": src})
             if len(images) >= IMAGES_PER_ARTICLE:
                 break
         except Exception:
@@ -373,8 +447,7 @@ def main():
         print(f"❌ 发送失败，收件箱未清理（链接保留明早重试）：{e}")
         sys.exit(1)
 
-    archive_and_clear(processed)   # 清 inbox、追加 archive
-    git_commit()                   # 提交，让下一次不重复
+    archive_and_clear(processed, articles)   # 清 inbox、追加 archive、累积知识库
 
 if __name__ == "__main__":
     main()
